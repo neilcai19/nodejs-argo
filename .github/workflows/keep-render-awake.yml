@@ -1,0 +1,24 @@
+name: Keep Render Free Service Awake
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-keep-awake
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Send lightweight HTTP request to Render
+        run: |
+          curl --fail --silent --show-error --max-time 30 \
+            "https://render-2026-cho7.onrender.com/" \
+            --output /dev/null
