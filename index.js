@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require('crypto');
 const { promisify } = require('util');
-const { exec: execCommand, execSync } = require('child_process');
+const { exec: execCommand, execSync, spawn } = require('child_process');
 const exec = promisify(execCommand);
 const UPLOAD_URL = process.env.UPLOAD_URL || '';      // 节点或订阅自动上传地址,需填写部署Merge-sub项目后的首页地址,例如：https://merge.xxx.com
 const PROJECT_URL = process.env.PROJECT_URL || '';    // 需要上传订阅或保活时需填写项目分配的url,例如：https://google.com
@@ -15,12 +15,12 @@ const AUTO_ACCESS = process.env.AUTO_ACCESS || false; // false关闭自动保活
 const FILE_PATH = process.env.FILE_PATH || '.npm';    // 运行目录,sub节点文件保存目录
 const SUB_PATH = process.env.SUB_PATH || 'sub';       // 订阅路径
 const PORT = process.env.SERVER_PORT || process.env.PORT || 3000;        // http服务订阅端口
-const UUID = process.env.UUID || 'd21db55f-dc2c-451f-98cf-eedf1c06a7d9'; // 使用哪吒v1,在不同的平台运行需修改UUID,否则会覆盖
-const KOMARI_ENDPOINT = process.env.KOMARI_ENDPOINT || 'https://komari.neilcai.de5.net'; // Komari 面板地址 (对应 -e)
-const KOMARI_TOKEN = process.env.KOMARI_TOKEN || '4tsJKENJz8xDZZguVzb5v3';               // Komari agent token (对应 -t)
-const KOMARI_EXTRA_ARGS = process.env.KOMARI_EXTRA_ARGS || '--disable-web-ssh --month-rotate 1'; // 其他参数
+const UUID = process.env.UUID || 'd21db55f-dc2c-451f-98cf-eedf1c06a7d9'; // Xray UUID
+const KOMARI_ENDPOINT = process.env.KOMARI_ENDPOINT || 'https://komari.neilcai.de5.net';
+const KOMARI_TOKEN = process.env.KOMARI_TOKEN || ''; // Set in deployment environment; never store the token in source.
+const KOMARI_EXTRA_ARGS = process.env.KOMARI_EXTRA_ARGS || '--disable-web-ssh --month-rotate 1';
 const ARGO_DOMAIN = process.env.ARGO_DOMAIN || 'render.caining.de5.net';          // 固定隧道域名,留空即启用临时隧道
-const ARGO_AUTH = process.env.ARGO_AUTH || 'eyJhIjoiZGI5MGY5MTEwNDg2MGEyMWRjZjQyZTg1NmFjMDhjZGMiLCJ0IjoiZTg3MjQ4OGUtNGZmMS00OTU3LWIwMzMtY2MyZTNjYTVlMWFkIiwicyI6Ik9UYzBaalEzWVRVdE9ERmxOUzAwTVRFMUxXRTFaV1F0WVRWa1lUYzRNRFk0TnpnMyJ9';              // 固定隧道密钥json或token,留空即启用临时隧道,json获取地址：https://json.zone.id
+const ARGO_AUTH = process.env.ARGO_AUTH || ''; // Set Cloudflare tunnel token/credentials in deployment environment.
 const ARGO_PORT = process.env.ARGO_PORT || 8001;            // 固定隧道端口,使用token需在cloudflare后台设置和这里一致
 const S5_PORT = process.env.S5_PORT || '';                  // socks5端口，支持多端口的可以填写，否则留空
 const HY2_PORT = process.env.HY2_PORT || '';                // hy2端口，支持多端口的可以填写，否则留空
@@ -77,12 +77,9 @@ function generateRandomName() {
 let subContent = null;
 let privateKey = '';
 let publicKey = '';
-const npmName = generateRandomName();
 const webName = generateRandomName();
 const botName = generateRandomName();
-const phpName = generateRandomName();
-let npmPath = path.join(FILE_PATH, npmName);
-let phpPath = path.join(FILE_PATH, phpName);
+const komariPath = path.join(FILE_PATH, 'komari-agent');
 let webPath = path.join(FILE_PATH, webName);
 let botPath = path.join(FILE_PATH, botName);
 let subPath = path.join(FILE_PATH, 'sub.txt');
@@ -463,63 +460,40 @@ async function downloadFilesAndRun() {
       }
     });
   }
-  const filesToAuthorize = NEZHA_PORT ? [npmPath, webPath, botPath] : [phpPath, webPath, botPath];
+  const filesToAuthorize = [webPath, botPath];
+  if (KOMARI_TOKEN && fs.existsSync(komariPath)) filesToAuthorize.push(komariPath);
   authorizeFiles(filesToAuthorize);
 
-  // 运行ne-zha
-  if (NEZHA_SERVER && NEZHA_KEY) {
-    if (!NEZHA_PORT) {
-      const port = NEZHA_SERVER.includes(':') ? NEZHA_SERVER.split(':').pop() : '';
-      const tlsPorts = new Set(['443', '8443', '2096', '2087', '2083', '2053']);
-      const nezhatls = tlsPorts.has(port) ? 'true' : 'false';
-      const configYaml = `
-client_secret: ${NEZHA_KEY}
-debug: false
-disable_auto_update: true
-disable_command_execute: false
-disable_force_update: true
-disable_nat: false
-disable_send_query: false
-gpu: false
-insecure_tls: true
-ip_report_period: 1800
-report_delay: 4
-server: ${NEZHA_SERVER}
-skip_connection_count: true
-skip_procs_count: true
-temperature: false
-tls: ${nezhatls}
-use_gitee_to_upgrade: false
-use_ipv6_country_code: false
-uuid: ${UUID}`;
-
-      fs.writeFileSync(path.join(FILE_PATH, 'config.yaml'), configYaml);
-
-      const command = `nohup ${phpPath} -c "${FILE_PATH}/config.yaml" >/dev/null 2>&1 &`;
-      try {
-        await exec(command);
-        console.log(`${phpName} is running`);
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      } catch (error) {
-        console.error(`php running error: ${error}`);
-      }
+  // Start Komari Agent as a detached process (container-friendly; no systemd required).
+  if (KOMARI_TOKEN) {
+    if (!fs.existsSync(komariPath)) {
+      console.error('Komari Agent binary is missing; Komari will not start.');
     } else {
-      let NEZHA_TLS = '';
-      const tlsPorts = ['443', '8443', '2096', '2087', '2083', '2053'];
-      if (tlsPorts.includes(NEZHA_PORT)) {
-        NEZHA_TLS = '--tls';
-      }
-      const command = `nohup ${npmPath} -s ${NEZHA_SERVER}:${NEZHA_PORT} -p ${NEZHA_KEY} ${NEZHA_TLS} --disable-auto-update --report-delay 4 --skip-conn --skip-procs >/dev/null 2>&1 &`;
       try {
-        await exec(command);
-        console.log(`${npmName} is running`);
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const extraArgs = KOMARI_EXTRA_ARGS.trim()
+          ? KOMARI_EXTRA_ARGS.trim().split(/\s+/)
+          : [];
+        const logFd = fs.openSync(path.join(FILE_PATH, 'komari.log'), 'a');
+        const child = spawn(komariPath, [
+          '--endpoint', KOMARI_ENDPOINT,
+          '--token', KOMARI_TOKEN,
+          ...extraArgs
+        ], {
+          cwd: FILE_PATH,
+          detached: true,
+          stdio: ['ignore', logFd, logFd],
+          env: process.env
+        });
+        child.on('error', error => console.error('Komari Agent process error:', error));
+        child.unref();
+        fs.closeSync(logFd);
+        console.log(`Komari Agent started (PID: ${child.pid}); log: ${path.join(FILE_PATH, 'komari.log')}`);
       } catch (error) {
-        console.error(`npm running error: ${error}`);
+        console.error('Komari Agent start error:', error);
       }
     }
   } else {
-    console.log('NEZHA variable is empty,skip running');
+    console.log('KOMARI_TOKEN is empty; set it in the deployment environment to enable Komari.');
   }
 
   // 运行xr-ay
@@ -564,18 +538,12 @@ function getFilesForArchitecture(architecture) {
     { fileName: botPath, fileUrls: [`${baseUrl}/bot`, `${backupUrl}/bot`] }
   ];
 
-  if (NEZHA_SERVER && NEZHA_KEY) {
-    if (NEZHA_PORT) {
-      baseFiles.unshift({
-        fileName: npmPath,
-        fileUrls: [`${baseUrl}/agent`, `${backupUrl}/agent`]
-      });
-    } else {
-      baseFiles.unshift({
-        fileName: phpPath,
-        fileUrls: [`${baseUrl}/v1`, `${backupUrl}/v1`]
-      });
-    }
+  if (KOMARI_TOKEN) {
+    const komariArch = architecture === 'arm' ? 'arm64' : 'amd64';
+    baseFiles.unshift({
+      fileName: komariPath,
+      fileUrls: [`https://github.com/komari-monitor/komari-agent/releases/latest/download/komari-agent-linux-${komariArch}`]
+    });
   }
 
   return baseFiles;
@@ -835,12 +803,6 @@ async function uploadNodes() {
 function cleanFiles() {
   setTimeout(() => {
     const filesToDelete = [bootLogPath, configPath, webPath, botPath, listPath, certPath, keyPath];
-
-    if (NEZHA_PORT) {
-      filesToDelete.push(npmPath);
-    } else if (NEZHA_SERVER && NEZHA_KEY) {
-      filesToDelete.push(phpPath);
-    }
 
     if (process.platform === 'win32') {
       exec(`del /f /q ${filesToDelete.join(' ')} > nul 2>&1`, (error) => {
