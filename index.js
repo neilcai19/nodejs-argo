@@ -474,7 +474,7 @@ async function downloadFilesAndRun() {
           ? KOMARI_EXTRA_ARGS.trim().split(/\s+/)
           : [];
         const logFd = fs.openSync(path.join(FILE_PATH, 'komari.log'), 'a');
-        const child = spawn(komariPath, [
+        const child = spawn(path.resolve(komariPath), [
           '--endpoint', KOMARI_ENDPOINT,
           '--token', KOMARI_TOKEN,
           ...extraArgs
@@ -487,7 +487,7 @@ async function downloadFilesAndRun() {
         child.on('error', error => console.error('Komari Agent process error:', error));
         child.unref();
         fs.closeSync(logFd);
-        console.log(`Komari Agent started (PID: ${child.pid}); log: ${path.join(FILE_PATH, 'komari.log')}`);
+        console.log(`Komari Agent spawn requested${child.pid ? ` (PID: ${child.pid})` : ''}; log: ${path.join(FILE_PATH, 'komari.log')}`);
       } catch (error) {
         console.error('Komari Agent start error:', error);
       }
